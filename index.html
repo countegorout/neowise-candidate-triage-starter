@@ -8,7 +8,8 @@
     body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
     button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    #status { min-height: 1.5em; margin: 1rem 0; }
+    #status.warning { padding: .5rem .75rem; border-left: 4px solid #c47f00; background: #fff4d6; }
   </style>
 </head>
 <body>
@@ -18,18 +19,101 @@
     <textarea id="message" rows="4"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <section id="result" hidden>
+    <p>Тема: <strong id="topic"></strong></p>
+    <label for="draft">Черновик ответа</label>
+    <textarea id="draft" rows="6"></textarea>
+    <button type="button" id="copy">Скопировать</button>
+  </section>
+
   <script type="module">
+    const TOPIC_LABELS = { delivery: "Доставка", pricing: "Цена", other: "Другое" };
+    const MESSAGES = {
+      empty: "Введите текст заявки.",
+      loading: "Разбираем заявку…",
+      ready: "Черновик готов. Проверьте его перед отправкой клиенту.",
+      manualReview: "AI не смог надёжно разобрать заявку. Разберите её вручную.",
+      unavailable: "Сервис временно недоступен. Разберите заявку вручную.",
+    };
+
     const form = document.querySelector("form");
+    const message = document.querySelector("#message");
+    const submitButton = form.querySelector("button[type=submit]");
+    const status = document.querySelector("#status");
     const result = document.querySelector("#result");
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    const topic = document.querySelector("#topic");
+    const draft = document.querySelector("#draft");
+    const copyButton = document.querySelector("#copy");
+
+    let latestRequestId = 0;
+
+    function showStatus(text, { warning = false } = {}) {
+      status.textContent = text;
+      status.classList.toggle("warning", warning);
+    }
+
+    function clearResult() {
+      result.hidden = true;
+      topic.textContent = "";
+      draft.value = "";
+    }
+
+    async function triage(text) {
       const reply = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
+        body: JSON.stringify({ text }),
       });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      return reply.json();
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      clearResult();
+      if (message.value.trim() === "") {
+        showStatus(MESSAGES.empty);
+        return;
+      }
+
+      const requestId = ++latestRequestId;
+      submitButton.disabled = true;
+      showStatus(MESSAGES.loading);
+
+      try {
+        let body;
+        try {
+          body = await triage(message.value);
+        } catch {
+          body = null; // network error or non-JSON response
+        }
+        if (requestId !== latestRequestId) return; // a newer request owns the UI
+
+        if (body?.status === "ready") {
+          topic.textContent = TOPIC_LABELS[body.topic] ?? body.topic;
+          draft.value = body.draft;
+          result.hidden = false;
+          showStatus(MESSAGES.ready);
+        } else if (body?.status === "manual_review") {
+          showStatus(MESSAGES.manualReview, { warning: true });
+        } else if (body?.status === "invalid_input") {
+          showStatus(MESSAGES.empty);
+        } else {
+          showStatus(MESSAGES.unavailable, { warning: true });
+        }
+      } finally {
+        if (requestId === latestRequestId) submitButton.disabled = false;
+      }
+    });
+
+    copyButton.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(draft.value);
+      } catch {
+        draft.select(); // let the manager copy manually
+      }
     });
   </script>
 </body>
